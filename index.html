@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pro Chroma Compositor - Fixed Resolution</title>
+    <style>
+        :root {
+            --bg-main: #09090b;
+            --bg-sidebar: #18181b;
+            --bg-card: #27272a;
+            --text-main: #f4f4f5;
+            --text-dim: #a1a1aa;
+            --accent: #3b82f6;
+            --border: #3f3f46;
+            --success: #10b981;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-main);
+            color: var(--text-main);
+            display: flex;
+            margin: 0;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* Sidebar Styling */
+        #sidebar {
+            width: 380px;
+            background: var(--bg-sidebar);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            padding: 20px;
+            overflow-y: auto;
+            z-index: 10;
+        }
+
+        /* Viewport */
+        #viewport-container {
+            flex-grow: 1;
+            position: relative;
+            background-color: #000;
+            overflow: auto;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        canvas {
+            display: block;
+            max-width: 95%;
+            max-height: 95%;
+            box-shadow: 0 0 50px rgba(0,0,0,1);
+            background-image: 
+                linear-gradient(45deg, #111 25%, transparent 25%), 
+                linear-gradient(-45deg, #111 25%, transparent 25%), 
+                linear-gradient(45deg, transparent 75%, #111 75%), 
+                linear-gradient(-45deg, transparent 75%, #111 75%);
+            background-size: 20px 20px;
+            background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+        }
+
+        .layer-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+
+        .layer-card h3 { margin: 0 0 12px 0; font-size: 0.9rem; color: var(--accent); }
+
+        .control-row { margin-bottom: 12px; }
+        .control-row label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.75rem;
+            color: var(--text-dim);
+            margin-bottom: 4px;
+        }
+
+        input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border);
+        }
+
+        /* Action Buttons */
+        .btn-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 25px;
+        }
+
+        .action-btn {
+            padding: 12px;
+            border-radius: 6px;
+            text-align: center;
+            cursor: pointer;
+            font-weight: 600;
+            display: block;
+            transition: background 0.2s;
+        }
+
+        .import-btn { background: var(--accent); color: white; }
+        .save-btn { background: var(--success); color: white; }
+        .action-btn:hover { opacity: 0.9; }
+
+        #fileInput { display: none; }
+
+        footer {
+            margin-top: auto;
+            padding-top: 20px;
+            font-size: 0.7rem;
+            color: var(--text-dim);
+            text-align: center;
+            letter-spacing: 1px;
+        }
+
+        #controlsPanel::-webkit-scrollbar { width: 6px; }
+        #controlsPanel::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <h2 style="margin-top:0">Compositor Pro</h2>
+    
+    <div class="btn-group">
+        <label for="fileInput" class="action-btn import-btn">＋ Import Layer</label>
+        <button id="saveBtn" class="action-btn save-btn">💾 Save Composition</button>
+    </div>
+    <input type="file" id="fileInput" multiple accept="image/*">
+
+    <div id="controlsPanel"></div>
+
+    <footer>
+        Made with Gemma4 26b
+    </footer>
+</div>
+
+<div id="viewport-container">
+    <canvas id="mainCanvas"></canvas>
+</div>
+
+<script>
+    const canvas = document.getElementById('mainCanvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const fileInput = document.getElementById('fileInput');
+    const controlsPanel = document.getElementById('controlsPanel');
+    const saveBtn = document.getElementById('saveBtn');
+
+    let layers = [];
+    let compositionResolution = null;
+
+    // 1. Save Image Functionality
+    saveBtn.addEventListener('click', () => {
+        if (!compositionResolution) return alert("No layers to save!");
+        const link = document.createElement('a');
+        link.download = `composition_${Date.now()}.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+    });
+
+    // 2. Handle File Uploads
+    fileInput.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files);
+        files.forEach(file => {
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const img = new Image();
+                img.onload = () => {
+                    // Set resolution based on the first layer uploaded
+                    if (layers.length === 0) {
+                        compositionResolution = { w: img.width, h: img.height };
+                        canvas.width = img.width;
+                        canvas.height = img.height;
+                    }
+
+                    const layer = {
+                        id: crypto.randomUUID(),
+                        name: file.name,
+                        img: img,
+                        x: 0, y: 0, scale: 1.0,
+                        chromaEnabled: false,
+                        keyR: 0, keyG: 255, keyB: 0, threshold: 50
+                    };
+                    layers.push(layer);
+                    createLayerUI(layer);
+                    requestRedraw();
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+    });
+
+    // 3. UI Construction
+    function createLayerUI(layer) {
+        const card = document.createElement('div');
+        card.className = 'layer-card';
+        
+        // Allow ranges to extend beyond canvas for translation effects
+        const rangeMax = Math.max(compositionResolution.w, compositionResolution.h);
+        const rangeMin = -rangeMax;
+
+        card.innerHTML = `
+            <h3 title="${layer.name}">${layer.name}</h3>
+            <div class="control-row">
+                <label>X Position <span class="val-x">0</span></label>
+                <input type="range" class="ctrl-x" min="${rangeMin}" max="${rangeMax}" value="0">
+            </div>
+            <div class="control-row">
+                <label>Y Position <span class="val-y">0</span></label>
+                <input type="range" class="ctrl-y" min="${rangeMin}" max="${rangeMax}" value="0">
+            </div>
+            <div class="control-row">
+                <label>Scale <span class="val-s">100%</span></label>
+                <input type="range" class="ctrl-scale" min="1" max="500" value="100">
+            </div>
+            <div class="control-row">
+                <label>Tolerance <span class="val-t">50</span></label>
+                <input type="range" class="ctrl-thresh" min="0" max="200" value="50">
+            </div>
+            <div class="control-row">
+                <label>Key R <span class="val-r">0</span></label>
+                <input type="range" class="ctrl-r" min="0" max="255" value="0">
+            </div>
+            <div class="control-row">
+                <label>Key G <span class="val-g">255</span></label>
+                <input type="range" class="ctrl-g" min="0" max="255" value="255">
+            </div>
+            <div class="control-row">
+                <label>Key B <span class="val-b">0</span></label>
+                <input type="range" class="ctrl-b" min="0" max="255" value="0">
+            </div>
+            <div class="checkbox-row">
+                <input type="checkbox" class="ctrl-chroma">
+                <label>Enable Chroma Key</label>
+            </div>
+        `;
+
+        const bind = (selector, prop, isPercent = false) => {
+            const el = card.querySelector(selector);
+            const label = el.previousElementSibling.querySelector('span');
+            el.addEventListener('input', (e) => {
+                let val = parseFloat(e.target.value);
+                layer[prop] = isPercent ? val / 100 : val;
+                if(label) label.innerText = isPercent ? Math.round(val) + '%' : val;
+                requestRedraw();
+            });
+        };
+
+        bind('.ctrl-x', 'x');
+        bind('.ctrl-y', 'y');
+        bind('.ctrl-scale', 'scale', true);
+        bind('.ctrl-thresh', 'threshold');
+        bind('.ctrl-r', 'keyR');
+        bind('.ctrl-g', 'keyG');
+        bind('.ctrl-b', 'keyB');
+
+        card.querySelector('.ctrl-chroma').addEventListener('change', (e) => {
+            layer.chromaEnabled = e.target.checked;
+            requestRedraw();
+        });
+
+        controlsPanel.appendChild(card);
+    }
+
+    function requestRedraw() {
+        requestAnimationFrame(draw);
+    }
+
+        function draw() {
+        if (!compositionResolution) return;
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        layers.forEach(layer => {
+            const buffer = document.createElement('canvas');
+            buffer.width = layer.img.width * layer.scale;
+            buffer.height = layer.img.height * layer.scale;
+            const bCtx = buffer.getContext('2d', { willReadFrequently: true });
+
+            bCtx.drawImage(layer.img, 0, 0, buffer.width, buffer.height);
+
+            if (layer.chromaEnabled) {
+                const imgData = bCtx.getImageData(0, 0, buffer.width, buffer.height);
+                const data = imgData.data;
+                const kR = layer.keyR;
+                const kG = layer.keyG;
+                const kB = layer.keyB;
+                const thr = layer.threshold;
+
+                for (let i = 0; i < data.length; i += 4) {
+                    const dr = Math.abs(data[i] - kR);
+                    const dg = Math.abs(data[i+1] - kG);
+                    const db = Math.abs(data[i+2] - kB);
+
+                    if (dr < thr && dg < thr && db < thr) {
+                        data[i + 3] = 0; 
+                    }
+                }
+                bCtx.putImageData(imgData, 0, 0);
+            }
+
+            ctx.drawImage(buffer, layer.x, layer.y);
+        });
+    }
+</script>
